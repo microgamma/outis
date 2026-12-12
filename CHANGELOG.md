@@ -3,6 +3,12 @@
 All notable changes to this project are documented here, generated from
 [Conventional Commits](https://conventionalcommits.org) by git-cliff.
 
+## [0.8.0](https://github.com/microgamma/outis/compare/v0.7.0...v0.8.0) (2026-12-12)
+
+### 🚀 Features
+
+- **web:** Js-libp2p networking around the Rust protocol core ([8ce2623](https://github.com/microgamma/outis/commit/8ce2623ea68b89c8588ab4b35649d8a8a694d9fe))
+
 ## [0.7.0](https://github.com/microgamma/outis/compare/v0.6.2...v0.7.0) (2026-12-11)
 
 ### 🚀 Features

@@ -4,7 +4,7 @@ resolver = "3"
 
 [workspace.package]
 # The one version of every crate, bumped on release from conventional commits.
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.96"
 publish = false
