@@ -1,0 +1,10 @@
+#!/bin/sh
+# certbot deploy hook, /etc/letsencrypt/renewal-hooks/deploy/outis-relay: copies the
+# relay's certificate where its unprivileged user can read it and restarts the
+# relay to pick it up. certbot sets RENEWED_LINEAGE to the certificate's live dir.
+set -e
+live=${RENEWED_LINEAGE:?run by certbot}
+install -d -o outis -g outis -m 700 /var/lib/outis/tls
+install -o outis -g outis -m 644 "$live/fullchain.pem" /var/lib/outis/tls/fullchain.pem
+install -o outis -g outis -m 600 "$live/privkey.pem" /var/lib/outis/tls/privkey.pem
+docker restart outis-relay-1 >/dev/null 2>&1 || true

@@ -10,7 +10,7 @@ import { Help } from './app/components/help/help';
 import { Prompt } from './app/components/prompt/prompt';
 import { Rain } from './app/components/rain/rain';
 import { Engine } from './app/engine/engine';
-import { WasmEngine } from './app/engine/wasm-engine';
+import { Libp2pEngine } from './app/engine/libp2p-engine';
 import { Chat } from './app/pages/chat/chat';
 import { Onboarding } from './app/pages/onboarding/onboarding';
 import { registerPipes } from './app/pipes/pipes';
@@ -21,7 +21,7 @@ import shared from './styles/shared.scss?url';
 
 @FluxApp({
   declarations: [App, Chat, Onboarding, Header, Contacts, Conversation, Prompt, Footer, Help, Rain],
-  providers: [AppStore, Registry, History, Wallet, { provide: Engine, useClass: WasmEngine }],
+  providers: [AppStore, Registry, History, Wallet, { provide: Engine, useClass: Libp2pEngine }],
 })
 class Outis {}
 

@@ -1,10 +1,12 @@
-//! The Outis peer engine in a web page.
+//! Outis's protocol in a web page: identity, records and the ratchet.
 //!
-//! A [`Device`] is this browser's identity: its libp2p and encryption keys,
+//! The page does the networking (js-libp2p); everything that signs, seals,
+//! opens or verifies is `outis-core`, the same code the TUI runs. A
+//! [`Device`] is this browser's identity: its libp2p and encryption keys,
 //! made on first use and kept in `localStorage` under `outis/<profile>/`,
-//! and the wallet delegation once a wallet signed one. [`Device::start`]
-//! runs the engine and hands every event to a JavaScript callback as a plain
-//! object; [`Peer`] sends.
+//! the wallet delegation once a wallet signed one, and the ratchet.
+//!
+//! Wire values cross as JSON strings, exactly as they travel.
 //!
 //! Only the keys a page needs to act stay here, as they do on disk for the
 //! TUI: anyone who can run script on the page's origin can read them.
@@ -14,18 +16,20 @@
 use std::str::FromStr;
 
 use alloy_primitives::Bytes;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use libp2p::identity::Keypair;
 use libp2p::{Multiaddr, PeerId};
-use outis_core::{Address, Delegation, DelegationRequest, RatchetStore, StaticSecret};
-use outis_peer::{Config, Event, MessageId, ReceiptKind, RelayConfig, Via};
+use outis_core::wire::{Body, DirectAck, Letter};
+use outis_core::{
+    Address, Delegation, DelegationRequest, Envelope, InboxRecord, Ratchet, RatchetStore,
+    StaticSecret,
+};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
 fn init() {
     console_error_panic_hook::set_once();
-    tracing_wasm::set_as_global_default();
 }
 
 /// One profile's slice of `localStorage`.
@@ -79,12 +83,25 @@ fn to_js(error: anyhow::Error) -> JsError {
     JsError::new(&format!("{error:#}"))
 }
 
+/// A fresh message id: random, the same on every device's copy.
+#[wasm_bindgen(js_name = newMessageId)]
+pub fn new_message_id() -> String {
+    outis_core::wire::new_message_id()
+}
+
 /// This browser as an Outis device.
 #[wasm_bindgen]
 pub struct Device {
     storage: Storage,
     keypair: Keypair,
     secret: StaticSecret,
+    me: PeerId,
+    /// Loaded by [`Device::ready`], once the device is linked.
+    ratchet: Option<Ratchet>,
+    delegation: Option<Delegation>,
+    /// Relays keep the newest record per device by `issued_at`; two records
+    /// this device issues must never share one.
+    last_issued: u64,
 }
 
 #[wasm_bindgen]
@@ -92,10 +109,10 @@ impl Device {
     /// Opens profile `profile`, making its keys on first use.
     #[wasm_bindgen(constructor)]
     pub fn new(profile: &str) -> Result<Device, JsError> {
-        Self::open(profile).map_err(to_js)
+        Self::open_profile(profile).map_err(to_js)
     }
 
-    fn open(profile: &str) -> Result<Device> {
+    fn open_profile(profile: &str) -> Result<Device> {
         let storage = Storage::new(profile);
         let keypair = match storage.get("device.key")? {
             Some(hex) => Keypair::from_protobuf_encoding(&hex::decode(hex)?)
@@ -119,21 +136,29 @@ impl Device {
                 secret
             }
         };
-        Ok(Device { storage, keypair, secret })
+        let me = keypair.public().to_peer_id();
+        Ok(Device { storage, keypair, secret, me, ratchet: None, delegation: None, last_issued: 0 })
     }
 
     #[wasm_bindgen(getter, js_name = peerId)]
     pub fn peer_id(&self) -> String {
-        self.keypair.public().to_peer_id().to_string()
+        self.me.to_string()
+    }
+
+    /// The libp2p key, protobuf-encoded, for the page's libp2p node: the
+    /// same identity the delegation names.
+    #[wasm_bindgen(js_name = privateKey)]
+    pub fn private_key(&self) -> Result<Vec<u8>, JsError> {
+        self.keypair.to_protobuf_encoding().map_err(|e| JsError::new(&e.to_string()))
     }
 
     /// The wallet this device acts for, once linked.
     #[wasm_bindgen(getter)]
     pub fn address(&self) -> Option<String> {
-        self.delegation().ok().flatten().map(|d| d.address().to_string())
+        self.stored_delegation().ok().flatten().map(|d| d.address().to_string())
     }
 
-    fn delegation(&self) -> Result<Option<Delegation>> {
+    fn stored_delegation(&self) -> Result<Option<Delegation>> {
         self.storage.get("delegation.json")?.map(|j| Ok(serde_json::from_str(&j)?)).transpose()
     }
 
@@ -145,7 +170,7 @@ impl Device {
             let address = Address::from_str(address).context("not a wallet address")?;
             let request = DelegationRequest::new(
                 address,
-                self.keypair.public().to_peer_id(),
+                self.me,
                 x25519_dalek::PublicKey::from(&self.secret).to_bytes(),
             );
             self.storage.set("delegation.pending.json", &serde_json::to_string(&request)?)?;
@@ -172,100 +197,159 @@ impl Device {
         run().map_err(to_js)
     }
 
-    /// Starts the engine on `relays` (multiaddrs, the first preferred).
-    /// `on_event` gets every engine event as a plain object with a `type`.
-    pub fn start(&self, relays: Vec<String>, on_event: js_sys::Function) -> Result<Peer, JsError> {
-        let run = || -> Result<Peer> {
-            let delegation = self.delegation()?.context("link the device to a wallet first")?;
+    /// Checks the delegation against this device's keys and loads the
+    /// ratchet: everything below needs it.
+    pub fn ready(&mut self) -> Result<(), JsError> {
+        let mut run = || -> Result<()> {
+            let delegation =
+                self.stored_delegation()?.context("link the device to a wallet first")?;
+            delegation
+                .verify_for(&self.me)
+                .context("delegation does not match this device's key")?;
+            ensure!(
+                delegation.encryption_key()?
+                    == x25519_dalek::PublicKey::from(&self.secret).to_bytes(),
+                "delegation names another encryption key: link this device again"
+            );
+            let store: Box<dyn RatchetStore> = Box::new(LocalRatchet(self.storage.clone()));
+            self.ratchet = Some(Ratchet::load_from(store, &self.secret).context("ratchet state")?);
+            self.delegation = Some(delegation);
+            Ok(())
+        };
+        run().map_err(to_js)
+    }
+
+    fn linked(&mut self) -> Result<(&mut Ratchet, &Delegation)> {
+        match (&mut self.ratchet, &self.delegation) {
+            (Some(ratchet), Some(delegation)) => Ok((ratchet, delegation)),
+            _ => Err(anyhow!("the device is not ready")),
+        }
+    }
+
+    /// This device's inbox record naming `relays` (multiaddrs ending in
+    /// `/p2p/<relay>`), as JSON: what a relay's `Publish` takes.
+    pub fn record(&mut self, relays: Vec<String>) -> Result<String, JsError> {
+        let mut run = || -> Result<String> {
             let relays = relays
                 .iter()
-                .map(|r| Ok(RelayConfig::from(Multiaddr::from_str(r)?)))
-                .collect::<Result<Vec<_>>>()
+                .map(|r| Multiaddr::from_str(r))
+                .collect::<Result<Vec<_>, _>>()
                 .context("not a relay address")?;
-            let ratchet: Box<dyn RatchetStore> = Box::new(LocalRatchet(self.storage.clone()));
-            let config =
-                Config::new(self.keypair.clone(), self.secret.clone(), delegation, ratchet, relays);
-            let (sender, mut events) = outis_peer::spawn(config)?.into_parts();
-            wasm_bindgen_futures::spawn_local(async move {
-                while let Some(event) = events.recv().await {
-                    let object = js_sys::JSON::parse(&event_json(event).to_string())
-                        .expect("serde_json writes JSON");
-                    if let Err(error) = on_event.call1(&JsValue::NULL, &object) {
-                        tracing::warn!(?error, "event handler threw");
-                    }
+            self.last_issued = outis_core::now_millis().max(self.last_issued + 1);
+            let issued = self.last_issued;
+            let keypair = self.keypair.clone();
+            let (ratchet, delegation) = self.linked()?;
+            let record = InboxRecord::issued_at(
+                &keypair,
+                delegation.clone(),
+                &relays,
+                ratchet.keys(),
+                issued,
+            )?;
+            Ok(serde_json::to_string(&record)?)
+        };
+        run().map_err(to_js)
+    }
+
+    /// Seals letter `id` with `body` (JSON, a wire `Body`) to every device
+    /// of `to` in `records` (JSON, a relay's `Records`) except this one, or
+    /// to device `only`. Returns JSON `[{ device, envelope, relays }]`; a
+    /// record that does not verify is skipped.
+    pub fn seal(
+        &mut self,
+        records: &str,
+        to: &str,
+        id: &str,
+        body: &str,
+        only: Option<String>,
+    ) -> Result<String, JsError> {
+        let mut run = || -> Result<String> {
+            let records: Vec<InboxRecord> = serde_json::from_str(records)?;
+            let to = Address::from_str(to).context("not a wallet address")?;
+            let body: Body = serde_json::from_str(body).context("not a letter body")?;
+            let me = self.me;
+            let keypair = self.keypair.clone();
+            let (ratchet, delegation) = self.linked()?;
+            let mut sealed = Vec::new();
+            for record in records {
+                let Ok(device) = record.verify() else { continue };
+                if device == me
+                    || record.address() != to
+                    || only.as_ref().is_some_and(|only| *only != device.to_string())
+                {
+                    continue;
                 }
-            });
-            Ok(Peer { sender })
+                let letter = Letter::write(
+                    &keypair,
+                    delegation.clone(),
+                    device,
+                    id.to_owned(),
+                    body.clone(),
+                    ratchet.keys().identity,
+                )?;
+                let envelope = ratchet.seal(
+                    me,
+                    device,
+                    &record.delegation.encryption_key()?,
+                    &record.ratchet,
+                    &letter.to_bytes()?,
+                )?;
+                let relays: Vec<String> =
+                    record.relays()?.iter().map(ToString::to_string).collect();
+                sealed.push(json!({
+                    "device": device.to_string(),
+                    "envelope": envelope,
+                    "relays": relays,
+                }));
+            }
+            Ok(Value::Array(sealed).to_string())
+        };
+        run().map_err(to_js)
+    }
+
+    /// Opens and authenticates an envelope (JSON) addressed to this device.
+    /// Returns JSON `{ from, device, id, sentAt, body }`; a copy from
+    /// another wallet is refused here.
+    pub fn open(&mut self, envelope: &str) -> Result<String, JsError> {
+        let mut run = || -> Result<String> {
+            let envelope: Envelope = serde_json::from_str(envelope)?;
+            let (me, secret) = (self.me, self.secret.clone());
+            let (ratchet, delegation) = self.linked()?;
+            let mine = delegation.address();
+            let (from, device, letter) = Letter::open(ratchet, &secret, &me, &envelope)?;
+            // Only our own wallet may tell us what "we" sent.
+            if matches!(letter.body, Body::Copy { .. }) {
+                ensure!(from == mine, "a copy from another wallet");
+            }
+            Ok(json!({
+                "from": from.to_string(),
+                "device": device.to_string(),
+                "id": letter.id,
+                "sentAt": letter.sent_at,
+                "body": letter.body,
+            })
+            .to_string())
+        };
+        run().map_err(to_js)
+    }
+
+    /// The answer to a direct letter, as JSON: this device's delegation.
+    pub fn ack(&mut self) -> Result<String, JsError> {
+        let mut run = || -> Result<String> {
+            let (_, delegation) = self.linked()?;
+            Ok(serde_json::to_string(&DirectAck { by: delegation.clone() })?)
         };
         run().map_err(to_js)
     }
 }
 
-/// A running engine.
-#[wasm_bindgen]
-pub struct Peer {
-    sender: outis_peer::Sender,
-}
-
-#[wasm_bindgen]
-impl Peer {
-    /// Queues `text` to every device of `to`; returns the message id its
-    /// outcome events carry.
-    pub fn send(&self, to: &str, text: &str) -> Result<String, JsError> {
-        let to = Address::from_str(to).map_err(|_| JsError::new("not a wallet address"))?;
-        Ok(self.sender.send(to, text).to_string())
-    }
-
-    /// Tells `device` of `from` that message `id` has been seen.
-    #[wasm_bindgen(js_name = markRead)]
-    pub fn mark_read(&self, from: &str, device: &str, id: &str) -> Result<(), JsError> {
-        let from = Address::from_str(from).map_err(|_| JsError::new("not a wallet address"))?;
-        let device = PeerId::from_str(device).map_err(|_| JsError::new("not a device id"))?;
-        self.sender.mark_read(from, device, MessageId(id.to_owned()));
-        Ok(())
-    }
-
-    pub fn shutdown(&self) {
-        self.sender.shutdown();
-    }
-}
-
-fn via(via: Via) -> &'static str {
-    match via {
-        Via::Direct => "direct",
-        Via::Mailbox => "mailbox",
-    }
-}
-
-/// An engine event as the page sees it: camelCase, ids and addresses as
-/// strings, times in Unix seconds.
-fn event_json(event: Event) -> Value {
-    match event {
-        Event::Reachable => json!({ "type": "reachable" }),
-        Event::Offline => json!({ "type": "offline" }),
-        Event::Received { id, from, device, text, sent_at, received_at, via: v } => json!({
-            "type": "received", "id": id.0, "from": from.to_string(), "device": device.to_string(),
-            "text": text, "sentAt": sent_at, "receivedAt": received_at, "via": via(v),
-        }),
-        Event::Sent { id, to, device, via: v, at } => json!({
-            "type": "sent", "id": id.0, "to": to.to_string(), "device": device.to_string(),
-            "via": via(v), "at": at,
-        }),
-        Event::NoDevices { id, to, at } => json!({
-            "type": "noDevices", "id": id.0, "to": to.to_string(), "at": at,
-        }),
-        Event::Undeliverable { id, to, device, reason, at } => json!({
-            "type": "undeliverable", "id": id.0, "to": to.to_string(),
-            "device": device.to_string(), "reason": reason, "at": at,
-        }),
-        Event::Receipt { id, from, device, kind, at } => json!({
-            "type": "receipt", "id": id.0, "from": from.to_string(), "device": device.to_string(),
-            "kind": match kind { ReceiptKind::Delivered => "delivered", ReceiptKind::Read => "read" },
-            "at": at,
-        }),
-        Event::SentElsewhere { id, to, device, text, sent_at, received_at } => json!({
-            "type": "sentElsewhere", "id": id.0, "to": to.to_string(), "device": device.to_string(),
-            "text": text, "sentAt": sent_at, "receivedAt": received_at,
-        }),
-    }
+/// The address a direct letter's ack (JSON) proves `peer` acts for.
+#[wasm_bindgen(js_name = verifyAck)]
+pub fn verify_ack(ack: &str, peer: &str) -> Result<String, JsError> {
+    let run = || -> Result<String> {
+        let ack: DirectAck = serde_json::from_str(ack)?;
+        let peer = PeerId::from_str(peer).context("not a device id")?;
+        Ok(ack.by.verify_for(&peer)?.to_string())
+    };
+    run().map_err(to_js)
 }

@@ -10,16 +10,23 @@ describe('registry', () => {
     expect(base58(new TextEncoder().encode('hello'))).toBe('Cn8eVZg');
   });
 
-  it('keeps only what a browser can dial, from active relays, ending in the id', () => {
+  it('keeps only what an https page can dial, from active relays, ending in the id', () => {
     const addrs = browserAddrs([
       {
         peerId: PEER,
         active: true,
-        addrs: ['/ip4/1.2.3.4/tcp/4001', '/ip4/1.2.3.4/udp/4003/webrtc-direct/certhash/uEiABC'],
+        addrs: [
+          '/ip4/1.2.3.4/tcp/4001',
+          '/ip4/1.2.3.4/tcp/4002/ws',
+          '/ip4/1.2.3.4/udp/4003/webrtc-direct/certhash/uEiABC',
+          '/dns4/relay1.example.org/tcp/443/tls/ws',
+          '/dns4/relay1.example.org/tcp/443/wss',
+        ],
       },
-      { peerId: PEER, active: false, addrs: ['/ip4/5.6.7.8/udp/4003/webrtc-direct/certhash/uEiDEF'] },
+      { peerId: PEER, active: false, addrs: ['/dns4/relay2.example.org/tcp/443/tls/ws'] },
     ]);
-    expect(addrs).toHaveLength(1);
-    expect(addrs[0]).toMatch(/^\/ip4\/1\.2\.3\.4\/udp\/4003\/webrtc-direct\/certhash\/uEiABC\/p2p\/12D3KooW/);
+    expect(addrs).toHaveLength(2);
+    expect(addrs[0]).toMatch(/^\/dns4\/relay1\.example\.org\/tcp\/443\/tls\/ws\/p2p\/12D3KooW/);
+    expect(addrs[1]).toMatch(/^\/dns4\/relay1\.example\.org\/tcp\/443\/wss\/p2p\/12D3KooW/);
   });
 });

@@ -98,23 +98,25 @@ profile with `--profile <name>` to talk to yourself.
 
 `web/` is the same thing as a PWA, live at https://outis.microgamma.io and
 published on AWS (S3 behind CloudFront, `infra/web.yml`) with each release:
-the engine is the Rust code compiled to
-WebAssembly, and the screen is the TUI's, keys included. A page can't open a
-plain socket, so it reaches relays over WebRTC: each relay listens on UDP
-4003 with a self-signed certificate whose hash goes in its address, so no
-domain or CA is needed. Linking takes one click with an injected wallet, or a
-pasted signature from any other.
+the networking is js-libp2p, everything that signs, seals or opens is the
+TUI's own Rust compiled to WebAssembly, and the screen is the TUI's, keys
+included. A page can't open a plain socket, so it reaches relays over secure
+WebSockets (a relay serving browsers needs a hostname and a certificate:
+`--tls-cert`, `--tls-key`, a `/tls/ws` listener), and other browsers over
+WebRTC, signalled through the relay. Linking takes one click with an injected
+wallet, or a pasted signature from any other.
 
 ```sh
-scripts/build-wasm.sh             # the engine, into web/src/wasm (needs wasm-pack)
+scripts/build-wasm.sh             # the protocol core, into web/src/wasm (needs wasm-pack)
 cd web && npm ci && npm start     # http://localhost:4200
 ```
 
-It reads relays from the registry. To use a local one, pass the WebRTC address
-the relay prints: `http://localhost:4200/?relay=/ip4/127.0.0.1/udp/4003/webrtc-direct/certhash/…/p2p/…`.
+It reads relays from the registry. To use a local one, pass the WebSocket
+address the relay prints (plain `ws` is fine on an http page):
+`http://localhost:4200/?relay=/ip4/127.0.0.1/tcp/4002/ws/p2p/…`.
 `?profile=<name>` keeps a second identity in the same browser. `npm test` runs
-the unit tests; `npm run e2e` runs two browsers against a real relay (build it
-first with `cargo build -p outis-relay`).
+the unit tests; `npm run e2e` runs two browsers and a Rust peer against a real
+relay (build them first with `cargo build -p outis-relay -p outis-bot`).
 
 ### A local network with someone to talk to
 

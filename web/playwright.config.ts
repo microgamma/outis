@@ -1,10 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * Real end to end: the app with the real WebAssembly engine, two browsers,
- * a real relay (`target/debug/outis-relay`, started by `e2e/relay.ts`) over
- * WebRTC-direct. Build the engine (`scripts/build-wasm.sh`) and the relay
- * (`cargo build -p outis-relay`) first.
+ * Real end to end: the app with the real engine, two browsers, a real relay
+ * (`target/debug/outis-relay`, started by `e2e/relay.ts`) over WebSocket, and
+ * a Rust peer (`target/debug/outis-bot`). Build the protocol core
+ * (`scripts/build-wasm.sh`), then `cargo build -p outis-relay -p outis-bot`.
  */
 export default defineConfig({
   testDir: 'e2e',

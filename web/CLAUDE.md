@@ -14,8 +14,10 @@ TypeScript strict, built with Vite. The UI is `@microphi/flux` web components
   Never pass `x$` (or `x$.field`) from a template event: dispatch an action and
   let the store read its own state (see `answer`, `copy('link')`).
 - Plain fields for purely local UI state (a text field's draft).
-- The engine is `Engine` (Rust compiled to WebAssembly, `src/wasm`, built by
-  `scripts/build-wasm.sh`); tests provide a fake through `TestBed.configure`.
+- The engine is `Engine`: `Libp2pEngine` runs js-libp2p (WebSockets to
+  relays, WebRTC between browsers) around the protocol core, `outis-core` in
+  WebAssembly (`src/wasm`, built by `scripts/build-wasm.sh`): everything that
+  signs, seals or opens. Tests provide a fake through `TestBed.configure`.
 
 ## Components
 

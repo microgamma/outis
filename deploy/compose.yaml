@@ -15,6 +15,10 @@ services:
       OUTIS_CHAIN_RPC: ${OUTIS_CHAIN_RPC:-}
       OUTIS_CONTRACT: ${OUTIS_CONTRACT:-}
       OUTIS_PRICE: ${OUTIS_PRICE:-0}
+      # Let's Encrypt's, copied here by deploy/certbot-deploy-hook: browsers
+      # only dial secure WebSockets.
+      OUTIS_TLS_CERT: /data/tls/fullchain.pem
+      OUTIS_TLS_KEY: /data/tls/privkey.pem
     command:
       - --key-file=/data/relay.key
       - --data-dir=/data/data
@@ -25,9 +29,11 @@ services:
       - --listen=/ip4/0.0.0.0/udp/4101/quic-v1
       - --listen=/ip4/0.0.0.0/tcp/4102/ws
       - --listen=/ip4/0.0.0.0/udp/4103/webrtc-direct
+      - --listen=/ip4/0.0.0.0/tcp/4104/tls/ws
       - --external=/ip4/${PUBLIC_IP:?}/tcp/4101
       - --external=/ip4/${PUBLIC_IP}/udp/4101/quic-v1
       - --external=/ip4/${PUBLIC_IP}/tcp/4102/ws
+      - --external=/dns4/${PUBLIC_HOST:?}/tcp/4104/tls/ws
     mem_limit: 400m
     logging:
       driver: journald

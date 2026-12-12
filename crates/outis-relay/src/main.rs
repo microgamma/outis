@@ -71,6 +71,15 @@ struct Args {
     /// Seconds between charges.
     #[arg(long, env = "OUTIS_CHARGE_EVERY", default_value_t = 600)]
     charge_every: u64,
+
+    /// The certificate chain (PEM) for `/tls/ws` listeners, e.g. Let's
+    /// Encrypt's fullchain.pem: what browsers on an https page dial.
+    #[arg(long, env = "OUTIS_TLS_CERT", requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+
+    /// Its private key (PEM), e.g. Let's Encrypt's privkey.pem.
+    #[arg(long, env = "OUTIS_TLS_KEY", requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -116,6 +125,10 @@ async fn main() -> Result<()> {
         data_dir: args.data_dir,
         peers: args.peers,
         home: args.home,
+        tls: match (&args.tls_cert, &args.tls_key) {
+            (Some(cert), Some(key)) => Some(load_tls(cert, key)?),
+            _ => None,
+        },
         chain,
     })
     .await?;
@@ -165,4 +178,23 @@ fn load_or_create_operator(path: &Path) -> Result<PrivateKeySigner> {
     };
     info!(operator = %key.address(), "operator account");
     Ok(key)
+}
+
+/// A server certificate for `/tls/ws`, from PEM files.
+fn load_tls(cert: &Path, key: &Path) -> Result<libp2p::websocket::tls::Config> {
+    use anyhow::Context;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let certs = CertificateDer::pem_file_iter(cert)
+        .with_context(|| format!("reading {}", cert.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| format!("{} is not a PEM certificate chain", cert.display()))?;
+    let key = PrivateKeyDer::from_pem_file(key)
+        .with_context(|| format!("{} is not a PEM private key", key.display()))?;
+    libp2p::websocket::tls::Config::new(
+        libp2p::websocket::tls::PrivateKey::new(key.secret_der().to_vec()),
+        certs.into_iter().map(|c| libp2p::websocket::tls::Certificate::new(c.to_vec())),
+    )
+    .map_err(|e| anyhow::anyhow!("invalid TLS material: {e}"))
 }

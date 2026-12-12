@@ -24,8 +24,8 @@ export default defineConfig(({ command }) => ({
   // The port the README and the relay's printed link use.
   server: { port: 4200 },
   build: {
-    // The engine is 2.7 MB of WebAssembly; the rest is small.
-    chunkSizeWarningLimit: 900,
+    // js-libp2p and viem make one large chunk; the protocol core is its own .wasm.
+    chunkSizeWarningLimit: 1000,
   },
   resolve: {
     // One copy of each: a second @microphi/di is a second injector.

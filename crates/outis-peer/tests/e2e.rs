@@ -102,6 +102,7 @@ async fn spawn_relay(dir: &Path, keypair: Keypair, listen: &str, peers: Vec<Mult
         peers,
         chain: None,
         home: false,
+        tls: None,
     })
     .await
     .unwrap()
@@ -746,6 +747,7 @@ async fn a_paid_relay_takes_mail_only_from_senders_with_credit_and_charges_for_i
             charge_every: Duration::from_secs(1),
         }),
         home: false,
+        tls: None,
     })
     .await
     .unwrap();
@@ -851,6 +853,7 @@ async fn a_relay_lists_its_webrtc_address_on_its_public_ip() {
             charge_every: Duration::from_secs(600),
         }),
         home: false,
+        tls: None,
     })
     .await
     .unwrap();
@@ -897,6 +900,7 @@ async fn a_home_relay_lists_a_circuit_through_a_public_relay() {
             charge_every: Duration::from_secs(600),
         }),
         home: true,
+        tls: None,
     })
     .await
     .unwrap();

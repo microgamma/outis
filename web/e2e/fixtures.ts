@@ -36,6 +36,9 @@ export async function person(browser: Browser, key: `0x${string}`): Promise<{ pa
   }, account.address);
   const page = await context.newPage();
   if (process.env['E2E_CONSOLE']) page.on('console', (m) => console.log(`[${key.slice(2, 6)}] ${m.text()}`));
+  // js-libp2p's own log, into the console above: E2E_CONSOLE=1 E2E_DEBUG='libp2p:*'.
+  const debug = process.env['E2E_DEBUG'];
+  if (debug) await page.addInitScript((d) => localStorage.setItem('debug', d), debug);
   await page.goto(`/?relay=${encodeURIComponent(relayAddr())}`);
   return { page, address: account.address };
 }

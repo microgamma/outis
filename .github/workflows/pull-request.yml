@@ -102,8 +102,8 @@ jobs:
         run: npx vitest run
       - name: Build
         run: npm run build
-      - name: Relay for the end-to-end tests
-        run: cargo build -p outis-relay --locked
+      - name: Relay and bot (a Rust peer) for the end-to-end tests
+        run: cargo build -p outis-relay -p outis-bot --locked
         env:
           RUSTFLAGS: -D warnings
       - run: npx playwright install --with-deps chromium

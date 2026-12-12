@@ -3,8 +3,8 @@ import { Observable } from 'rxjs';
 import { DeviceInfo, EngineEvent } from './events';
 
 /**
- * The peer engine as the app sees it. The real one is Rust compiled to
- * WebAssembly (`WasmEngine`); tests provide a fake.
+ * The peer engine as the app sees it. The real one is js-libp2p around the
+ * protocol core in WebAssembly (`Libp2pEngine`); tests provide a fake.
  */
 @Injectable()
 export abstract class Engine {

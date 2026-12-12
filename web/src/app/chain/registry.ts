@@ -46,16 +46,19 @@ export interface Listed {
   active: boolean;
 }
 
+/** `/tls/ws` (`/tls/sni/<host>/ws`) or the older `/wss`. */
+const SECURE_WS = /\/(tls(\/sni\/[^/]+)?\/ws|wss)$/;
+
 /**
  * The relays a browser can dial, from the registry: each active relay's
- * WebRTC-direct addresses (the only kind a page can open), ending in its id.
+ * secure WebSocket addresses (all an https page may open), ending in its id.
  */
 export function browserAddrs(listed: readonly Listed[]): string[] {
   return listed
     .filter((r) => r.active)
     .flatMap((r) => {
       const id = base58(hexToBytes(r.peerId));
-      return r.addrs.filter((a) => a.includes('/webrtc-direct/certhash/')).map((a) => `${a}/p2p/${id}`);
+      return r.addrs.filter((a) => SECURE_WS.test(a)).map((a) => `${a}/p2p/${id}`);
     })
     .slice(0, MOST_RELAYS);
 }

@@ -4950,16 +4950,11 @@ dependencies = [
  "anyhow",
  "console_error_panic_hook",
  "hex",
- "js-sys",
  "libp2p",
  "outis-core",
- "outis-peer",
  "serde",
  "serde_json",
- "tracing",
- "tracing-wasm",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
  "x25519-dalek 2.0.1",
@@ -7106,17 +7101,6 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
-]
-
-[[package]]
-name = "tracing-wasm"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4575c663a174420fa2d78f4108ff68f65bf2fbb7dd89f33749b6e826b3626e07"
-dependencies = [
- "tracing",
- "tracing-subscriber",
- "wasm-bindgen",
 ]
 
 [[package]]

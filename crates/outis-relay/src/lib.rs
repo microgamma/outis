@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use futures::StreamExt;
+use libp2p::Transport as _;
 use libp2p::core::transport::ListenerId;
 use libp2p::identity::Keypair;
 use libp2p::multiaddr::Protocol;
@@ -35,7 +36,7 @@ use libp2p::swarm::dial_opts::DialOpts;
 use libp2p::swarm::{ConnectionId, NetworkBehaviour, SwarmEvent};
 use libp2p::{
     Multiaddr, PeerId, Swarm, SwarmBuilder, autonat, dcutr, identify, noise, ping, relay, tcp,
-    upnp, yamux,
+    upnp, websocket, yamux,
 };
 use libp2p_webrtc::tokio as webrtc;
 use negentropy::Id;
@@ -88,6 +89,9 @@ pub struct Config {
     /// relays in `peers` so it can be reached through them when nothing is.
     /// It announces whatever works, and again whenever that changes.
     pub home: bool,
+    /// The certificate WebSocket listeners present: `/tls/ws` listen
+    /// addresses need one. Browsers on an https page can dial only those.
+    pub tls: Option<websocket::tls::Config>,
 }
 
 /// A running relay. Dropping it does not stop it; call `shutdown`.
@@ -134,7 +138,7 @@ pub async fn spawn(config: Config) -> Result<Relay> {
     // handshake would panic.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let certificate = webrtc_certificate(&config.data_dir)?;
-    let mut swarm = build_swarm(config.keypair, certificate, config.home).await?;
+    let mut swarm = build_swarm(config.keypair, certificate, config.home, config.tls)?;
     let mut pending = HashSet::new();
     for addr in &config.listen {
         pending.insert(swarm.listen_on(addr.clone())?);
@@ -881,23 +885,37 @@ fn on_relay_event(event: relay::Event) {
     }
 }
 
-/// TCP, QUIC and WebSocket. WebSocket is what an HTTP reverse proxy (the
-/// local stack's Traefik) can route by host, and what browsers can dial.
-async fn build_swarm(
+/// TCP, QUIC, WebRTC-direct and WebSocket. WebSocket is what browsers dial
+/// (`/tls/ws` from an https page, with `tls`), and what an HTTP reverse
+/// proxy (the local stack's Traefik) can route by host.
+fn build_swarm(
     keypair: Keypair,
     certificate: webrtc::Certificate,
     home: bool,
+    tls: Option<websocket::tls::Config>,
 ) -> Result<Swarm<Behaviour>> {
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(tcp::Config::default(), noise::Config::new, yamux::Config::default)?
         .with_quic()
-        // What browsers dial: no domain or CA, the certificate's hash rides in
-        // the address.
+        // No domain or CA, the certificate's hash rides in the address. What
+        // the browser engine dialled before it moved to js-libp2p, whose
+        // streams webrtc-rs accepts only every few seconds.
         .with_other_transport(|keypair| webrtc::Transport::new(keypair.clone(), certificate))?
+        // By hand rather than `.with_websocket()`, which is a client transport
+        // with no way to give it a server certificate.
+        .with_other_transport(|keypair| {
+            let mut ws = websocket::Config::new(tcp::tokio::Transport::new(tcp::Config::default()));
+            if let Some(tls) = tls {
+                ws.set_tls_config(tls);
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                ws.upgrade(libp2p::core::upgrade::Version::V1Lazy)
+                    .authenticate(noise::Config::new(keypair)?)
+                    .multiplex(yamux::Config::default()),
+            )
+        })?
         .with_dns()?
-        .with_websocket(noise::Config::new, yamux::Config::default)
-        .await?
         // To push held mail to a device through the relay it is on.
         .with_relay_client(noise::Config::new, yamux::Config::default)?
         .with_behaviour(|keypair, relay_client| Behaviour {
